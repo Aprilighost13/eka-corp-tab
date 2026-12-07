@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Download ke folder Downloads publik. Di Android 10+ (API 29+)
+         DownloadManager tidak butuh izin ini; hanya Android 9 (API 28,
+         minSdk aplikasi ini) yang minta izin runtime. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- Notifikasi "Muse selesai menjawab" (v0.14). Android 13+
+         butuh izin runtime — diminta saat aplikasi pertama dibuka;
+         kalau ditolak, aplikasi tetap jalan, cuma tidak ada notif. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Mikrofon (v0.3): input suara di chat muse.ai berjalan lewat
+         getUserMedia di WebView. Tanpa izin ini WebView menolak
+         mikrofon seketika tanpa dialog izin. MODIFY_AUDIO_SETTINGS
+         pendamping standar perekaman audio. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Kamera (v0.4): panggilan video Muse lewat getUserMedia di
+         WebView. uses-feature required=false — HP tanpa kamera tetap
+         bisa memasang aplikasi; panggilan suara tidak butuh ini. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+
+    <application
+        android:name=".MuseApplication"
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MuseMultiAccount">
+
+        <!-- Launcher: proses utama. TIDAK BOLEH membuat WebView. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Sesi akun (GeckoView): SATU activity untuk semua
+             akun. Pemisah cookie antar akun bukan lagi proses,
+             melainkan contextId Gecko (identitas kontekstual)
+             per slot — lihat TabSessionActivity. -->
+        <activity
+            android:name=".TabSessionActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+
+    </application>
+
+</manifest>
