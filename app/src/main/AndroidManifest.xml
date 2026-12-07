@@ -53,6 +53,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 
+        <!-- Tes diagnostik audio & panggilan (v0.7). -->
+        <activity
+            android:name=".DiagnosticActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
+
     </application>
 
 </manifest>
