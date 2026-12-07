@@ -410,6 +410,19 @@ class MainActivity : AppCompatActivity() {
             ).show()
         })
 
+        // -- Tes diagnostik audio & panggilan (v0.7 TAB):
+        // memeriksa getUserMedia, aliran audio, MediaRecorder,
+        // WebRTC, dan SpeechRecognition di sesi Gecko aplikasi
+        // ini — untuk menemukan persis kenapa Call/dikte gagal. --
+        container.addView(makeSettingsButton("Tes diagnostik audio & panggilan") {
+            startActivity(
+                android.content.Intent(
+                    this,
+                    DiagnosticActivity::class.java,
+                ),
+            )
+        })
+
         // -- Ekspor / impor sesi terenkripsi (v0.7) --
         container.addView(makeSettingsButton("Ekspor sesi (file terenkripsi)") {
             showExportPasswordDialog()
