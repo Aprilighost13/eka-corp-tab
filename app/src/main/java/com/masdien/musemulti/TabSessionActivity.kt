@@ -117,6 +117,13 @@ class TabSessionActivity : AppCompatActivity() {
             }
         }
 
+        // Bersihkan berkas unggahan sementara sesi sebelumnya.
+        try {
+            File(cacheDir, "eka_uploads").listFiles()
+                ?.forEach { it.delete() }
+        } catch (_: Exception) {
+        }
+
         setContentView(buildLayout(accountName, role))
 
         val geckoView = findViewById<GeckoView>(VIEW_ID_GECKO)
@@ -576,7 +583,47 @@ class TabSessionActivity : AppCompatActivity() {
         if (uris.isEmpty()) {
             result.complete(prompt.dismiss())
         } else {
-            result.complete(prompt.confirm(this, uris.toTypedArray()))
+            // GeckoView tidak bisa membaca content:// URI hasil
+            // pemilih secara andal (izin bacanya milik activity,
+            // proses Gecko gagal membukanya) — unggahan selalu
+            // gagal diam-diam. Android Components (mesin Firefox)
+            // menyiasatinya dengan MENYALIN berkas pilihan ke
+            // berkas sementara lalu menyerahkan file:// URI-nya.
+            // Lakukan hal yang sama persis.
+            val fileUris = uris.map { toFileUri(it) ?: it }.toTypedArray()
+            result.complete(prompt.confirm(this, fileUris))
+        }
+    }
+
+    /** Salin isi URI pilihan ke berkas sementara di cache lalu
+     * kembalikan file:// URI-nya; null bila penyalinan gagal. */
+    private fun toFileUri(source: Uri): Uri? {
+        return try {
+            val dir = File(cacheDir, "eka_uploads").apply { mkdirs() }
+            var name = "upload_${System.currentTimeMillis()}"
+            contentResolver.query(
+                source,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(
+                        android.provider.OpenableColumns.DISPLAY_NAME,
+                    )
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }
+                            ?.let { name = it }
+                    }
+                }
+            }
+            val target = File(dir, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            val input = contentResolver.openInputStream(source) ?: return null
+            input.use { ins ->
+                target.outputStream().use { out -> ins.copyTo(out) }
+            }
+            Uri.fromFile(target)
+        } catch (_: Exception) {
+            null
         }
     }
 
