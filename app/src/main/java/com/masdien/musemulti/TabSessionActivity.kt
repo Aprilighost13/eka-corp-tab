@@ -144,11 +144,9 @@ class TabSessionActivity : AppCompatActivity() {
         GeckoTab.domainDoneListener = { domain -> onImportDomainDone(domain) }
 
         if (pendingImport != null) {
-            Toast.makeText(
-                this,
-                "Menerapkan cookie impor untuk $accountName…",
-                Toast.LENGTH_SHORT,
-            ).show()
+            // v0.3: impor berjalan SENYAP — semua toast impor
+            // dihapus atas keluhan Pak Bos (mengganggu padahal
+            // sesi sudah login manual).
             tryArmImport()
             // Jembatan ekstensi mungkin baru tersambung sesaat
             // setelah runtime dibuat — coba persenjatai lagi.
@@ -581,20 +579,10 @@ class TabSessionActivity : AppCompatActivity() {
         if (success) {
             CookieImportStore.remove(this, slotId)
             pendingImport = null
-            Toast.makeText(
-                this,
-                "Impor sesi selesai — akun seharusnya sudah login",
-                Toast.LENGTH_LONG,
-            ).show()
             session?.loadUri(HOME_URL)
-        } else {
-            Toast.makeText(
-                this,
-                "Jembatan impor tidak merespons — cookie belum diterapkan. " +
-                    "Antrean disimpan; coba buka lagi akun ini.",
-                Toast.LENGTH_LONG,
-            ).show()
         }
+        // Gagal pun senyap (v0.3): antrean tetap disimpan untuk
+        // percobaan berikutnya tanpa memberi tahu user.
     }
 
     // ------------------------------------------------------------------
