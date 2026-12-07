@@ -66,6 +66,11 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var listLayout: LinearLayout
 
+    // Grid dashboard tablet (Tab v0.2): layar lebar (>= 600dp)
+    // menampilkan kartu akun 2 kolom; sempit tetap 1 kolom.
+    private var dashboardWide = false
+    private var pendingCardRow: LinearLayout? = null
+
     /** Slot yang sedang menunggu hasil pemilih foto (Eka Corp). */
     private var pendingPhotoSlotId: String? = null
 
@@ -592,6 +597,16 @@ class MainActivity : AppCompatActivity() {
             obj.put("name", name)
             obj.put("role", AccountRoleStore.get(this, slotId))
             obj.put("email", AccountEmailStore.get(this, slotId))
+            // Foto profil ikut dicadangkan (Tab v0.2): file lama
+            // tidak punya field ini dan aplikasi lama
+            // mengabaikannya, jadi format tetap kompatibel.
+            val photoFile = accountPhotoFile(slotId)
+            if (photoFile.isFile) {
+                obj.put(
+                    "photo",
+                    Base64.encodeToString(photoFile.readBytes(), Base64.NO_WRAP),
+                )
+            }
             val cookies = JSONObject()
             for ((domain, cookie) in CookieStore.allForSlot(this, slotId)) {
                 cookies.put(domain, cookie)
@@ -646,6 +661,15 @@ class MainActivity : AppCompatActivity() {
                 if (role.isNotBlank()) AccountRoleStore.set(this, slotId, role)
                 val email = obj.optString("email")
                 if (email.isNotBlank()) AccountEmailStore.set(this, slotId, email)
+                val photoB64 = obj.optString("photo")
+                if (photoB64.isNotBlank()) {
+                    try {
+                        val file = accountPhotoFile(slotId)
+                        file.parentFile?.mkdirs()
+                        file.writeBytes(Base64.decode(photoB64, Base64.DEFAULT))
+                    } catch (_: Exception) {
+                    }
+                }
                 val cookies = obj.optJSONObject("cookies")
                 if (cookies != null && cookies.length() > 0) {
                     CookieImportStore.set(this, slotId, cookies.toString())
@@ -693,8 +717,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
+    /** Tempel kartu akun ke dashboard: 2 kolom di layar lebar
+     * (kartu dipasangkan dalam baris horizontal berbobot sama),
+     * 1 kolom penuh di layar sempit. */
+    private fun addDashboardCard(card: View) {
+        if (!dashboardWide) {
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(12) }
+            listLayout.addView(card, params)
+            return
+        }
+        val row = pendingCardRow ?: LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(12) }
+            listLayout.addView(this)
+        }
+        val params = LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f,
+        )
+        if (row.childCount == 0) params.marginEnd = dp(12)
+        row.addView(card, params)
+        pendingCardRow = if (row.childCount >= 2) null else row
+    }
+
     private fun refresh() {
         listLayout.removeAllViews()
+        dashboardWide = resources.configuration.screenWidthDp >= 600
+        pendingCardRow = null
         val pad = dp(20)
         listLayout.setPadding(pad, dp(32), pad, pad)
 
@@ -1483,11 +1539,7 @@ class MainActivity : AppCompatActivity() {
             // sama sekali saat kartu tertutup).
             card.addView(detail)
 
-            val cardParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(12) }
-            listLayout.addView(card, cardParams)
+            addDashboardCard(card)
         }
 
         // Tombol tambah akun

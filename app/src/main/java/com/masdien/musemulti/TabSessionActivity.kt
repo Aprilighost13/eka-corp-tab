@@ -7,8 +7,12 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -32,10 +36,19 @@ import java.io.File
  * storage tiap slot terpisah di dalam satu profil Gecko, dan
  * tetap tersimpan antar kunjungan.
  *
- * Cookie impor (.ekabak / tempel) diterapkan lewat ekstensi
- * Eka Bridge begitu store partisi sesi ini ditemukan; cookie
- * sesi ditangkap kembali ke CookieStore untuk ekspor, meniru
- * pola WebView di Eka Corp biasa.
+ * v0.2:
+ *  - Izin mikrofon/kamera diperbaiki: GeckoView meminta izin
+ *    Android lewat onAndroidPermissionsRequest yang dulu tidak
+ *    ditangani (bawaan = tolak), jadi mic tidak pernah bisa
+ *    diizinkan. Sekarang ditangani penuh.
+ *  - Impor cookie diperkuat: cookie ditanam content script
+ *    Eka Bridge lewat document.cookie di partisi tab ini
+ *    sendiri (pasti tepat), berjalan domain demi domain
+ *    (muse.ai -> www.meta.com -> accountscenter.meta.com)
+ *    dengan laporan toast; antrean impor hanya dihapus setelah
+ *    benar-benar diterapkan.
+ *  - Bilah foto akun di bawah layar untuk pindah akun cepat,
+ *    dan bilah atas diberi bantalan status bar.
  */
 class TabSessionActivity : AppCompatActivity() {
 
@@ -43,9 +56,17 @@ class TabSessionActivity : AppCompatActivity() {
     private var session: GeckoSession? = null
     private var canGoBack = false
 
-    /** Cookie impor yang menunggu diterapkan (domain -> header). */
+    // ---- Impor cookie (v0.2) ----
     private var pendingImport: Map<String, String>? = null
-    private var importApplied = false
+    private var importHops: List<String> = emptyList()
+    private var importHopIndex = 0
+    private var importArmed = false
+    private var importAnyDone = false
+    private var importFinished = false
+    private val importHandler = Handler(Looper.getMainLooper())
+    private var hopTimeout: Runnable? = null
+    private var importDeadline: Runnable? = null
+
     private var lastExportAt = 0L
 
     private data class PendingMedia(
@@ -55,6 +76,7 @@ class TabSessionActivity : AppCompatActivity() {
     )
 
     private var pendingMedia: PendingMedia? = null
+    private var pendingAndroidPerm: GeckoSession.PermissionDelegate.Callback? = null
     private var pendingFilePrompt:
         Pair<GeckoSession.PromptDelegate.FilePrompt,
             GeckoResult<GeckoSession.PromptDelegate.PromptResponse>>? = null
@@ -84,7 +106,12 @@ class TabSessionActivity : AppCompatActivity() {
                     val value = obj.optString(key, "")
                     if (value.isNotBlank()) map[key] = value
                 }
-                if (map.isNotEmpty()) pendingImport = map
+                if (map.isNotEmpty()) {
+                    pendingImport = map
+                    // muse.ai selalu pertama (rumah sesi ini),
+                    // sisanya mengikuti urutan domain cadangan.
+                    importHops = CookieStore.DOMAINS.filter { it in map }
+                }
             } catch (_: Exception) {
             }
         }
@@ -114,8 +141,24 @@ class TabSessionActivity : AppCompatActivity() {
         geckoSession.open(runtime)
         geckoView.setSession(geckoSession)
 
-        // Store partisi ditemukan ekstensi -> terapkan impor.
-        GeckoTab.storeListener = { storeId, _ -> applyImportIfReady(storeId) }
+        GeckoTab.domainDoneListener = { domain -> onImportDomainDone(domain) }
+
+        if (pendingImport != null) {
+            Toast.makeText(
+                this,
+                "Menerapkan cookie impor untuk $accountName…",
+                Toast.LENGTH_SHORT,
+            ).show()
+            tryArmImport()
+            // Jembatan ekstensi mungkin baru tersambung sesaat
+            // setelah runtime dibuat — coba persenjatai lagi.
+            importHandler.postDelayed({ tryArmImport() }, 1500)
+            importHandler.postDelayed({ tryArmImport() }, 4000)
+            importDeadline = Runnable {
+                if (!importFinished && !importAnyDone) finishImport(false)
+            }
+            importHandler.postDelayed(importDeadline!!, IMPORT_DEADLINE_MS)
+        }
 
         geckoSession.loadUri(HOME_URL)
 
@@ -130,22 +173,38 @@ class TabSessionActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        if (GeckoTab.storeListener != null) GeckoTab.storeListener = null
+        if (GeckoTab.domainDoneListener != null) GeckoTab.domainDoneListener = null
+        hopTimeout?.let { importHandler.removeCallbacks(it) }
+        importDeadline?.let { importHandler.removeCallbacks(it) }
+        if (!importFinished && pendingImport != null) {
+            // Impor belum tuntas: cabut persenjataan supaya tidak
+            // menembak sesi lain; antrean tetap disimpan.
+            GeckoTab.disarmImport()
+        }
         session?.close()
         session = null
         super.onDestroy()
     }
 
     // ------------------------------------------------------------------
-    // Tata letak: bilah atas tipis (kembali, foto, nama, ganti
-    // akun) + GeckoView memenuhi sisa layar.
+    // Tata letak: bilah atas (kembali, foto, nama, ganti akun),
+    // GeckoView di tengah, bilah foto akun di bawah (v0.2).
     // ------------------------------------------------------------------
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
     private fun buildLayout(accountName: String, role: String): LinearLayout {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#121C1B"))
+            // Bantalan status bar: bilah atas tidak lagi tertutup
+            // ikon baterai/jam tablet (keluhan v0.1).
+            val sbRes = resources.getIdentifier(
+                "status_bar_height",
+                "dimen",
+                "android",
+            )
+            val sb = if (sbRes > 0) resources.getDimensionPixelSize(sbRes) else 0
+            setPadding(0, sb, 0, 0)
         }
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -161,12 +220,7 @@ class TabSessionActivity : AppCompatActivity() {
             setOnClickListener { finish() }
         }
         bar.addView(back)
-        val photoFile = File(File(filesDir, "account_photos"), "$slotId.jpg")
-        val bitmap = if (photoFile.exists()) {
-            BitmapFactory.decodeFile(photoFile.absolutePath)
-        } else {
-            null
-        }
+        val bitmap = loadPhotoBitmap(slotId)
         if (bitmap != null) {
             bar.addView(ImageView(this).apply {
                 setImageBitmap(bitmap)
@@ -204,7 +258,77 @@ class TabSessionActivity : AppCompatActivity() {
             )
         }
         root.addView(geckoView)
+        root.addView(buildBottomSwitcher())
         return root
+    }
+
+    /** Bilah foto akun melayang di bawah (v0.2): ketuk foto =
+     * pindah ke sesi akun itu. Akun aktif ditandai oranye. */
+    private fun buildBottomSwitcher(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        for ((id, name) in AccountStore.load(this)) {
+            val isCurrent = id == slotId
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                if (isCurrent) {
+                    setBackgroundColor(Color.parseColor("#1E2A27"))
+                }
+                setOnClickListener { switchTo(id) }
+            }
+            val photo = loadPhotoBitmap(id)
+            if (photo != null) {
+                item.addView(ImageView(this).apply {
+                    setImageBitmap(photo)
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                })
+            } else {
+                item.addView(TextView(this).apply {
+                    text = name.firstOrNull()?.uppercase() ?: "?"
+                    textSize = 18f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#63E08F"))
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                })
+            }
+            item.addView(TextView(this).apply {
+                text = name
+                textSize = 10f
+                gravity = Gravity.CENTER
+                setTextColor(
+                    Color.parseColor(if (isCurrent) "#E08A3B" else "#8FA89A"),
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(2) }
+            })
+            row.addView(item)
+        }
+        return HorizontalScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#121C1B"))
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+    }
+
+    private fun loadPhotoBitmap(id: String): android.graphics.Bitmap? {
+        val file = File(File(filesDir, "account_photos"), "$id.jpg")
+        return if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+    }
+
+    private fun switchTo(chosen: String) {
+        if (chosen == slotId) return
+        startActivity(
+            Intent(this, TabSessionActivity::class.java)
+                .putExtra(EXTRA_SLOT_ID, chosen),
+        )
+        finish()
     }
 
     private fun showAccountSwitcher() {
@@ -212,26 +336,16 @@ class TabSessionActivity : AppCompatActivity() {
         if (accounts.isEmpty()) return
         val labels = accounts.map { (id, name) ->
             val r = AccountRoleStore.get(this, id)
-            if (r.isNotEmpty()) "$name \u00b7 $r" else name
+            if (r.isNotEmpty()) "$name · $r" else name
         }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Ganti akun")
-            .setItems(labels) { _, which ->
-                val chosen = accounts[which].first
-                if (chosen != slotId) {
-                    startActivity(
-                        Intent(this, TabSessionActivity::class.java)
-                            .putExtra(EXTRA_SLOT_ID, chosen),
-                    )
-                    finish()
-                }
-            }
+            .setItems(labels) { _, which -> switchTo(accounts[which].first) }
             .setNegativeButton("Batal", null)
             .show()
     }
 
-    /** Slot terakhir dibuka (untuk pintu masuk tanpa extra,
-     * mis. dari notifikasi lama). */
+    /** Slot terakhir dibuka (untuk pintu masuk tanpa extra). */
     private fun mostRecentSlotId(): String? =
         AccountStore.load(this).map { it.first }.maxByOrNull {
             DashboardStore.getStats(this, it).lastOpenedAt
@@ -265,50 +379,72 @@ class TabSessionActivity : AppCompatActivity() {
         )
         geckoSession.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                // Jalur cadangan penerapan impor (bila laporan
-                // store dari ekstensi datang lebih dulu dari
-                // listener terpasang).
-                GeckoTab.currentStoreId?.let { applyImportIfReady(it) }
+                tryArmImport()
                 captureCookiesThrottled()
             }
         }
-        geckoSession.permissionDelegate = object : GeckoSession.PermissionDelegate {
-            override fun onMediaPermissionRequest(
-                session: GeckoSession,
-                uri: String,
-                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
-                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
-                callback: GeckoSession.PermissionDelegate.MediaCallback,
-            ) {
-                val videoSource = video?.firstOrNull {
-                    it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA
-                } ?: video?.firstOrNull()
-                val audioSource = audio?.firstOrNull()
-                val missing = mutableListOf<String>()
-                if (audioSource != null &&
-                    ContextCompat.checkSelfPermission(
-                        this@TabSessionActivity,
-                        Manifest.permission.RECORD_AUDIO,
-                    ) != PackageManager.PERMISSION_GRANTED
+        geckoSession.permissionDelegate = TabPermissionDelegate(
+            object : TabPermissionDelegate.Host {
+                override fun onAndroidPermissions(
+                    permissions: Array<String>,
+                    callback: GeckoSession.PermissionDelegate.Callback,
                 ) {
-                    missing += Manifest.permission.RECORD_AUDIO
+                    val missing = permissions.filter {
+                        ContextCompat.checkSelfPermission(
+                            this@TabSessionActivity,
+                            it,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    }
+                    if (missing.isEmpty()) {
+                        callback.grant()
+                        return
+                    }
+                    if (pendingAndroidPerm != null) {
+                        callback.reject()
+                        return
+                    }
+                    pendingAndroidPerm = callback
+                    requestPermissions(
+                        missing.toTypedArray(),
+                        REQUEST_ANDROID_PERM,
+                    )
                 }
-                if (videoSource != null &&
-                    ContextCompat.checkSelfPermission(
-                        this@TabSessionActivity,
-                        Manifest.permission.CAMERA,
-                    ) != PackageManager.PERMISSION_GRANTED
+
+                override fun onMediaSources(
+                    audioSource: GeckoSession.PermissionDelegate.MediaSource?,
+                    videoSource: GeckoSession.PermissionDelegate.MediaSource?,
+                    callback: GeckoSession.PermissionDelegate.MediaCallback,
                 ) {
-                    missing += Manifest.permission.CAMERA
+                    val missing = mutableListOf<String>()
+                    if (audioSource != null &&
+                        ContextCompat.checkSelfPermission(
+                            this@TabSessionActivity,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        missing += Manifest.permission.RECORD_AUDIO
+                    }
+                    if (videoSource != null &&
+                        ContextCompat.checkSelfPermission(
+                            this@TabSessionActivity,
+                            Manifest.permission.CAMERA,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        missing += Manifest.permission.CAMERA
+                    }
+                    if (missing.isEmpty()) {
+                        callback.grant(audioSource, videoSource)
+                    } else {
+                        pendingMedia =
+                            PendingMedia(audioSource, videoSource, callback)
+                        requestPermissions(
+                            missing.toTypedArray(),
+                            REQUEST_MEDIA,
+                        )
+                    }
                 }
-                if (missing.isEmpty()) {
-                    callback.grant(audioSource, videoSource)
-                } else {
-                    pendingMedia = PendingMedia(audioSource, videoSource, callback)
-                    requestPermissions(missing.toTypedArray(), REQUEST_MEDIA)
-                }
-            }
-        }
+            },
+        )
         geckoSession.promptDelegate = object : GeckoSession.PromptDelegate {
             override fun onFilePrompt(
                 session: GeckoSession,
@@ -335,10 +471,18 @@ class TabSessionActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array<out String>,
+        permissions: Array<String>,
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_ANDROID_PERM) {
+            val callback = pendingAndroidPerm ?: return
+            pendingAndroidPerm = null
+            val allGranted = grantResults.isNotEmpty() &&
+                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            if (allGranted) callback.grant() else callback.reject()
+            return
+        }
         if (requestCode != REQUEST_MEDIA) return
         val pending = pendingMedia ?: return
         pendingMedia = null
@@ -388,27 +532,75 @@ class TabSessionActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // Impor / ekspor cookie lewat Eka Bridge
+    // Impor cookie (v0.2): persenjatai Eka Bridge, lalu jalan
+    // domain demi domain. Content script menanam cookie di
+    // partisi tab ini dan melapor per domain.
     // ------------------------------------------------------------------
-    private fun applyImportIfReady(storeId: String) {
-        val pending = pendingImport ?: return
-        if (importApplied) return
-        importApplied = true
-        GeckoTab.importCookies(storeId, pending) { errors ->
-            if (errors >= 0) {
-                // Jembatan tersambung: antrean selesai, muat
-                // ulang supaya sesi langsung terbaca login.
-                CookieImportStore.remove(this, slotId)
-                pendingImport = null
-                session?.loadUri(HOME_URL)
-            } else {
-                // Jembatan belum tersambung: antrean dipertahan-
-                // kan untuk pembukaan berikutnya.
-                importApplied = false
-            }
+    private fun tryArmImport() {
+        if (pendingImport == null || importArmed || importFinished) return
+        if (GeckoTab.armImport(pendingImport!!)) {
+            importArmed = true
+            scheduleHopTimeout()
         }
     }
 
+    private fun currentHopDomain(): String? = importHops.getOrNull(importHopIndex)
+
+    private fun scheduleHopTimeout() {
+        hopTimeout?.let { importHandler.removeCallbacks(it) }
+        hopTimeout = Runnable { advanceImportHop() }
+        importHandler.postDelayed(hopTimeout!!, HOP_TIMEOUT_MS)
+    }
+
+    private fun onImportDomainDone(domain: String) {
+        if (pendingImport == null || importFinished) return
+        importAnyDone = true
+        if (domain == currentHopDomain()) {
+            advanceImportHop()
+        }
+    }
+
+    private fun advanceImportHop() {
+        if (importFinished) return
+        importHopIndex++
+        val next = currentHopDomain()
+        if (next == null) {
+            finishImport(true)
+        } else {
+            session?.loadUri("https://$next/")
+            scheduleHopTimeout()
+        }
+    }
+
+    private fun finishImport(success: Boolean) {
+        if (importFinished) return
+        importFinished = true
+        hopTimeout?.let { importHandler.removeCallbacks(it) }
+        importDeadline?.let { importHandler.removeCallbacks(it) }
+        GeckoTab.disarmImport()
+        if (success) {
+            CookieImportStore.remove(this, slotId)
+            pendingImport = null
+            Toast.makeText(
+                this,
+                "Impor sesi selesai — akun seharusnya sudah login",
+                Toast.LENGTH_LONG,
+            ).show()
+            session?.loadUri(HOME_URL)
+        } else {
+            Toast.makeText(
+                this,
+                "Jembatan impor tidak merespons — cookie belum diterapkan. " +
+                    "Antrean disimpan; coba buka lagi akun ini.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Ekspor: tangkap cookie partisi ini ke CookieStore (bahan
+    // ekspor .ekabak dari dashboard), dibatasi intervalnya.
+    // ------------------------------------------------------------------
     private fun captureCookiesThrottled() {
         val storeId = GeckoTab.currentStoreId ?: return
         val now = System.currentTimeMillis()
@@ -429,6 +621,9 @@ class TabSessionActivity : AppCompatActivity() {
         private const val VIEW_ID_GECKO = 0xE1A1
         private const val REQUEST_MEDIA = 4101
         private const val REQUEST_FILE = 4102
+        private const val REQUEST_ANDROID_PERM = 4103
         private const val EXPORT_INTERVAL_MS = 20_000L
+        private const val HOP_TIMEOUT_MS = 7_000L
+        private const val IMPORT_DEADLINE_MS = 25_000L
     }
 }

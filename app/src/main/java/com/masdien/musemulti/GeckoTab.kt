@@ -40,6 +40,10 @@ object GeckoTab {
      * sesi yang terbuka. TabSessionActivity memasang ini. */
     var storeListener: ((storeId: String, url: String) -> Unit)? = null
 
+    /** Dipanggil (di main thread) saat content script selesai
+     * menanam cookie impor di satu domain (impor v0.2). */
+    var domainDoneListener: ((domain: String) -> Unit)? = null
+
     fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }
         val rt = GeckoRuntime.create(context.applicationContext)
@@ -85,7 +89,13 @@ object GeckoTab {
                     mainHandler.post { storeListener?.invoke(storeId, url) }
                 }
             }
-            "import-done", "export-result" -> {
+            "domain-done" -> {
+                val domain = json.optString("domain")
+                if (domain.isNotEmpty()) {
+                    mainHandler.post { domainDoneListener?.invoke(domain) }
+                }
+            }
+            "export-result" -> {
                 val reqId = json.optInt("reqId")
                 val callback = synchronized(pending) { pending.remove(reqId) }
                 if (callback != null) {
@@ -115,48 +125,39 @@ object GeckoTab {
         }
     }
 
+    /** Jembatan ekstensi sudah tersambung (port native hidup)? */
+    fun isBridgeConnected(): Boolean = port != null
+
     /**
-     * Terapkan cookie impor (format CookieStore: per domain satu
-     * string header "a=1; b=2") ke store partisi sesi ini.
-     * Cookie diberi masa berlaku +180 hari: string header tidak
-     * membawa tanggal kedaluwarsa aslinya, dan cookie tanpa
-     * tanggal akan dianggap cookie sesi oleh Gecko (hilang saat
-     * runtime mati). onDone menerima jumlah cookie yang gagal
-     * (-1 = jembatan tidak tersambung).
+     * "Persenjatai" impor cookie (v0.2): ekstensi menyimpan
+     * peta domain -> header ini, dan content script tiap domain
+     * akan menanam cookie-nya sendiri saat halamannya dimuat di
+     * sesi ini. Mengembalikan false bila jembatan belum
+     * tersambung — pemanggil menjadwalkan percobaan ulang.
      */
-    fun importCookies(
-        storeId: String,
-        cookiesByDomain: Map<String, String>,
-        onDone: (errors: Int) -> Unit,
-    ) {
-        val expirySeconds =
-            System.currentTimeMillis() / 1000 + 180L * 24 * 3600
-        val array = JSONArray()
+    fun armImport(cookiesByDomain: Map<String, String>): Boolean {
+        val p = port ?: return false
+        val cookies = JSONObject()
         for ((domain, header) in cookiesByDomain) {
-            for (pair in header.split(";")) {
-                val trimmed = pair.trim()
-                val eq = trimmed.indexOf('=')
-                if (eq <= 0) continue
-                val obj = JSONObject()
-                obj.put("url", "https://$domain/")
-                obj.put("name", trimmed.substring(0, eq).trim())
-                obj.put("value", trimmed.substring(eq + 1).trim())
-                obj.put("expirationDate", expirySeconds)
-                array.put(obj)
-            }
-        }
-        if (array.length() == 0) {
-            onDone(0)
-            return
+            cookies.put(domain, header)
         }
         val message = JSONObject()
-        message.put("type", "import")
-        message.put("storeId", storeId)
-        message.put("cookies", array)
-        val sent = sendWithReply(message) { reply ->
-            onDone(reply.optInt("errors", 0))
+        message.put("type", "arm-import")
+        message.put("cookies", cookies)
+        return try {
+            p.postMessage(message)
+            true
+        } catch (_: Exception) {
+            false
         }
-        if (!sent) onDone(-1)
+    }
+
+    /** Cabut persenjataan impor (selesai / dibatalkan). */
+    fun disarmImport() {
+        try {
+            port?.postMessage(JSONObject().put("type", "disarm-import"))
+        } catch (_: Exception) {
+        }
     }
 
     /**
