@@ -26,6 +26,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.StorageController
 import java.io.File
 
 /**
@@ -129,6 +130,39 @@ class TabSessionActivity : AppCompatActivity() {
             ).show()
             finish()
             return
+        }
+
+        // Perbaikan mikrofon (v0.4): di v0.1 semua permintaan
+        // izin media tertolak otomatis, dan Gecko MENYIMPAN
+        // penolakan itu sebagai izin situs permanen untuk
+        // muse.ai — akibatnya di v0.2/v0.3 mikrofon langsung
+        // "blocked" tanpa dialog apa pun. Hapus izin situs
+        // muse.ai yang tersimpan itu SEKALI (login/cookie
+        // tidak ikut terhapus), supaya permintaan berikutnya
+        // diproses segar oleh delegate izin yang sudah benar.
+        try {
+            val fixPrefs = getSharedPreferences("tab_fixes", MODE_PRIVATE)
+            if (!fixPrefs.getBoolean("perm_reset_v04", false)) {
+                runtime.storageController.clearDataFromBaseDomain(
+                    "muse.ai",
+                    StorageController.ClearFlags.PERMISSIONS,
+                )
+                fixPrefs.edit().putBoolean("perm_reset_v04", true).apply()
+            }
+        } catch (_: Exception) {
+        }
+        // Sekalian minta izin mikrofon Android di awal sesi
+        // bila belum diberikan, supaya dialog sistem muncul di
+        // momen tenang — bukan di tengah panggilan.
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                REQUEST_STARTUP_MIC,
+            )
         }
 
         val settings = GeckoSessionSettings.Builder()
@@ -610,6 +644,7 @@ class TabSessionActivity : AppCompatActivity() {
         private const val REQUEST_MEDIA = 4101
         private const val REQUEST_FILE = 4102
         private const val REQUEST_ANDROID_PERM = 4103
+        private const val REQUEST_STARTUP_MIC = 4104
         private const val EXPORT_INTERVAL_MS = 20_000L
         private const val HOP_TIMEOUT_MS = 7_000L
         private const val IMPORT_DEADLINE_MS = 25_000L
