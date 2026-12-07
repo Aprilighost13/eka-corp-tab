@@ -1,0 +1,28 @@
+{
+  "manifest_version": 2,
+  "name": "Eka Bridge",
+  "version": "1.0",
+  "description": "Jembatan cookie Eka Corp Tab: impor/ekspor sesi antar mesin.",
+  "browser_specific_settings": {
+    "gecko": { "id": "eka-bridge@ekacorp" }
+  },
+  "permissions": [
+    "cookies",
+    "nativeMessaging",
+    "https://muse.ai/*",
+    "https://www.meta.com/*",
+    "https://accountscenter.meta.com/*"
+  ],
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://muse.ai/*",
+        "https://www.meta.com/*",
+        "https://accountscenter.meta.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
