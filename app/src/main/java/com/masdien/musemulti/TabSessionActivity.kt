@@ -465,7 +465,11 @@ class TabSessionActivity : AppCompatActivity() {
                         missing += Manifest.permission.CAMERA
                     }
                     if (missing.isEmpty()) {
-                        callback.grant(audioSource, videoSource)
+                        // URUTAN grant() = (video, audio) — terbukti
+                        // dari kode tes resmi GeckoView. v0.1–v0.4
+                        // terbalik (audio dulu), jadi mikrofon selalu
+                        // gagal walau semua izin sudah diberikan.
+                        callback.grant(videoSource, audioSource)
                     } else {
                         pendingMedia =
                             PendingMedia(audioSource, videoSource, callback)
@@ -486,7 +490,20 @@ class TabSessionActivity : AppCompatActivity() {
                 pendingFilePrompt = prompt to result
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
+                    // Hormati tipe yang diminta halaman (unggah
+                    // gambar muse.ai meminta image/*) supaya
+                    // pemilih langsung menampilkan galeri/foto.
+                    val mimes = prompt.mimeTypes?.filter { it.isNotBlank() }
+                        ?: emptyList()
+                    type = when {
+                        mimes.isEmpty() -> "*/*"
+                        mimes.all { it.startsWith("image/") } -> "image/*"
+                        mimes.size == 1 -> mimes[0]
+                        else -> "*/*"
+                    }
+                    if (mimes.size > 1) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, mimes.toTypedArray())
+                    }
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
                 try {
@@ -528,11 +545,11 @@ class TabSessionActivity : AppCompatActivity() {
         val videoOk = pending.videoSource == null ||
             granted(Manifest.permission.CAMERA)
         if (audioOk && videoOk) {
-            pending.callback.grant(pending.audioSource, pending.videoSource)
+            pending.callback.grant(pending.videoSource, pending.audioSource)
         } else if (audioOk || videoOk) {
             pending.callback.grant(
-                if (audioOk) pending.audioSource else null,
                 if (videoOk) pending.videoSource else null,
+                if (audioOk) pending.audioSource else null,
             )
         } else {
             pending.callback.reject()
