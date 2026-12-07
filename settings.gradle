@@ -1,0 +1,20 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        // GeckoView (mesin Firefox) hanya ada di Maven Mozilla —
+        // perlu untuk build CI; build lokal menimpa daftar ini
+        // dengan repositori lokal lewat init script.
+        maven { url = uri("https://maven.mozilla.org/maven2") }
+    }
+}
+rootProject.name = "EkaCorpTab"
+include(":app")
