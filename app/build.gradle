@@ -43,6 +43,16 @@ android {
         }
     }
 
+    // Kemas .so secara terkompres (cara lama): APK menyusut
+    // dari ~178 MB menjadi ~85 MB karena libxul Gecko besar
+    // sekali. Android mengekstraknya saat pemasangan; Gecko
+    // memuat dari folder lib aplikasi seperti biasa.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled = false
